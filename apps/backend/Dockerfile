@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:22-alpine
 WORKDIR /app
 COPY package.json package-lock.json* yarn.lock* pnpm-lock.yaml* ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev; elif [ -f yarn.lock ]; then yarn install --production; elif [ -f pnpm-lock.yaml ]; then npm i -g pnpm && pnpm i --prod; else npm i --omit=dev; fi

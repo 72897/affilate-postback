@@ -7,8 +7,15 @@ import { runMigrations } from './src/runMigrations.js';
 dotenv.config();
 
 const app = express();
-app.use(cors({ origin: (process.env.CORS_ORIGIN || '*').split(',') }));
+// '*' only means "everyone" as a plain string, not inside a list
+const corsOrigin = process.env.CORS_ORIGIN || '*';
+app.use(cors({ origin: corsOrigin === '*' ? '*' : corsOrigin.split(',') }));
 app.use(express.json());
+// Express 5 leaves req.body undefined when a request has no body
+app.use((req, res, next) => {
+	req.body ??= {};
+	next();
+});
 
 const isPositiveInt = (value) => /^[1-9]\d*$/.test(String(value));
 
@@ -39,6 +46,23 @@ app.get('/campaigns', async (req, res) => {
 		res.status(500).json({ error: 'Internal server error' });
 	}
 });
+
+// Add an affiliate or a campaign
+for (const table of ['affiliates', 'campaigns']) {
+	app.post(`/${table}`, async (req, res) => {
+		const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+		if (!name || name.length > 100) {
+			return res.status(400).json({ error: 'name must be 1 to 100 characters' });
+		}
+		try {
+			const result = await pool.query(`INSERT INTO ${table} (name) VALUES ($1) RETURNING id, name`, [name]);
+			res.status(201).json(result.rows[0]);
+		} catch (err) {
+			console.error(`Error adding to ${table}`, err);
+			res.status(500).json({ error: 'Internal server error' });
+		}
+	});
+}
 
 // Click tracking endpoint
 app.get('/click', async (req, res) => {
@@ -75,12 +99,15 @@ app.get('/click', async (req, res) => {
 
 // Postback endpoint
 app.get('/postback', async (req, res) => {
-	const { affiliate_id, click_id, amount, currency } = req.query;
+	const { affiliate_id, click_id, amount, currency, transaction_id } = req.query;
 	if (!affiliate_id || !click_id || !amount || !currency) {
 		return res.status(400).json({ error: 'Missing affiliate_id, click_id, amount, or currency' });
 	}
 	if (!isPositiveInt(affiliate_id) || !Number.isFinite(Number(amount)) || Number(amount) < 0) {
 		return res.status(400).json({ error: 'affiliate_id must be a positive integer and amount a non-negative number' });
+	}
+	if (!/^[a-z]{3}$/i.test(String(currency))) {
+		return res.status(400).json({ error: 'currency must be a 3 letter code such as USD' });
 	}
 	try {
 		const clickResult = await pool.query(
@@ -91,10 +118,14 @@ app.get('/postback', async (req, res) => {
 			return res.status(404).json({ status: 'error', message: 'No matching click found' });
 		}
 		const clickRowId = clickResult.rows[0].id;
-		await pool.query(
-			`INSERT INTO conversions (click_id, amount, currency) VALUES ($1, $2, $3)`,
-			[clickRowId, Number(amount), String(currency)]
+		const inserted = await pool.query(
+			`INSERT INTO conversions (click_id, amount, currency, transaction_id) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT (click_id, transaction_id) DO NOTHING`,
+			[clickRowId, Number(amount), String(currency).toUpperCase(), transaction_id ? String(transaction_id) : null]
 		);
+		if (inserted.rowCount === 0) {
+			return res.json({ status: 'success', message: 'Conversion already tracked' });
+		}
 		res.json({ status: 'success', message: 'Conversion tracked' });
 	} catch (err) {
 		console.error('Error processing postback', err);
@@ -102,10 +133,58 @@ app.get('/postback', async (req, res) => {
 	}
 });
 
+// Totals, results per campaign and the last 30 days
+app.get('/affiliates/:id/stats', async (req, res) => {
+	if (!isPositiveInt(req.params.id)) return res.status(400).json({ error: 'Invalid affiliate id' });
+	const id = [Number(req.params.id)];
+	try {
+		const [campaigns, revenue, daily] = await Promise.all([
+			pool.query(
+				`SELECT cp.id, cp.name, COUNT(DISTINCT c.id)::int AS clicks, COUNT(v.id)::int AS conversions,
+				        COUNT(DISTINCT v.click_id)::int AS converted_clicks
+				 FROM clicks c
+				 JOIN campaigns cp ON cp.id = c.campaign_id
+				 LEFT JOIN conversions v ON v.click_id = c.id
+				 WHERE c.affiliate_id = $1
+				 GROUP BY cp.id ORDER BY clicks DESC, cp.id`,
+				id
+			),
+			// Different currencies cannot be added together
+			pool.query(
+				`SELECT v.currency, SUM(v.amount) AS amount
+				 FROM conversions v JOIN clicks c ON c.id = v.click_id
+				 WHERE c.affiliate_id = $1 GROUP BY v.currency ORDER BY v.currency`,
+				id
+			),
+			pool.query(
+				`SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
+				        (SELECT COUNT(*)::int FROM clicks c WHERE c.affiliate_id = $1 AND c.created_at::date = d.day) AS clicks,
+				        (SELECT COUNT(*)::int FROM conversions v JOIN clicks c ON c.id = v.click_id
+				         WHERE c.affiliate_id = $1 AND v.created_at::date = d.day) AS conversions
+				 FROM (SELECT generate_series(CURRENT_DATE - 29, CURRENT_DATE, '1 day')::date AS day) d ORDER BY d.day`,
+				id
+			)
+		]);
+		const sum = (key) => campaigns.rows.reduce((total, row) => total + row[key], 0);
+		const clicks = sum('clicks');
+		res.json({
+			clicks,
+			conversions: sum('conversions'),
+			conversion_rate: clicks ? sum('converted_clicks') / clicks : 0,
+			revenue: revenue.rows,
+			campaigns: campaigns.rows,
+			daily: daily.rows
+		});
+	} catch (err) {
+		console.error('Error fetching stats', err);
+		res.status(500).json({ error: 'Internal server error' });
+	}
+});
+
 // Affiliate overview
 app.get('/affiliates/:id/overview', async (req, res) => {
 	const affiliateId = Number(req.params.id);
-	if (!affiliateId) return res.status(400).json({ error: 'Invalid affiliate id' });
+	if (!isPositiveInt(req.params.id)) return res.status(400).json({ error: 'Invalid affiliate id' });
 	try {
 		const affiliate = await pool.query('SELECT id, name FROM affiliates WHERE id=$1', [affiliateId]);
 		if (affiliate.rowCount === 0) return res.status(404).json({ error: 'Affiliate not found' });
@@ -120,7 +199,7 @@ app.get('/affiliates/:id/overview', async (req, res) => {
 			[affiliateId]
 		);
 		const conversions = await pool.query(
-			`SELECT v.id, v.click_id as click_row_id, c.click_id, c.campaign_id, cp.name as campaign_name, v.amount, v.currency, v.created_at
+			`SELECT v.id, v.click_id as click_row_id, c.click_id, c.campaign_id, cp.name as campaign_name, v.amount, v.currency, v.transaction_id, v.created_at
 			 FROM conversions v
 			 JOIN clicks c ON c.id = v.click_id
 			 JOIN campaigns cp ON cp.id = c.campaign_id
