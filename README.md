@@ -9,6 +9,16 @@ Flow:
 3. When a purchase happens, the advertiser fires a postback: `/postback?affiliate_id=1&click_id=abc123&amount=100&currency=USD`.
 4. The system validates the click and stores the conversion, visible on the affiliate dashboard.
 
+## The problem it solves
+
+Affiliates are paid for sales they bring in. Tracking with cookies misses many of them, because browsers block or delete cookies and people buy on another device.
+
+**What users run into**
+
+- Sales are missing from the report and nobody can prove it
+- The same sale is sent twice and paid twice
+- Affiliates must ask for numbers they should be able to see
+
 ## Tech Stack
 - Backend: Node.js + Express
 - Frontend: Next.js (React)
@@ -24,14 +34,14 @@ Tables:
 - `affiliates(id, name)`
 - `campaigns(id, name)`
 - `clicks(id, affiliate_id, campaign_id, click_id, created_at)` with unique `(affiliate_id, campaign_id, click_id)`
-- `conversions(id, click_id, amount, currency, created_at)`
+- `conversions(id, click_id, amount, currency, transaction_id, created_at)`
 
 Migrations and seed data are in `apps/backend/migrations` and are applied automatically on backend start.
 
 ## Getting Started
 
 ### Option A: Run locally (no Docker)
-Prereqs: Node 18+, PostgreSQL 14+ running locally.
+Prereqs: Node 22+, PostgreSQL 14+ running locally.
 
 1) Install deps
 ```
@@ -96,9 +106,15 @@ Note: the dashboard calls the API from the browser, so `NEXT_PUBLIC_BACKEND_URL`
   - Stores the click (idempotent by unique constraint)
   - Response: `{ "status": "success", "click_row_id": number }`
 
-- Postback: `GET /postback?affiliate_id=1&click_id=abc123&amount=100&currency=USD`
+- Postback: `GET /postback?affiliate_id=1&click_id=abc123&amount=100&currency=USD&transaction_id=T1`
+  - `transaction_id` is optional. The same id is stored only once, so a repeated postback is not paid twice
   - Validates the click for the affiliate, stores a conversion
   - Response: `{ "status": "success", "message": "Conversion tracked" }`
+
+- Affiliate figures: `GET /affiliates/:id/stats`
+  - Response: clicks, conversions, conversion rate and revenue
+
+- Add an affiliate or a campaign: `POST /affiliates`, `POST /campaigns` with `{ "name": "..." }`
 
 - Affiliate overview: `GET /affiliates/:id/overview`
   - Response: `{ affiliate, clicks: [...], conversions: [...] }`
