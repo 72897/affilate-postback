@@ -11,6 +11,11 @@ services:
       - "5432:5432"
     volumes:
       - ./postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d affiliate"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   backend:
     build:
@@ -25,7 +30,8 @@ services:
       DB_PASSWORD: postgres
       CORS_ORIGIN: http://localhost:3000
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     ports:
       - "4000:4000"
 
@@ -34,7 +40,7 @@ services:
       context: ./apps/frontend
     restart: unless-stopped
     environment:
-      NEXT_PUBLIC_BACKEND_URL: http://backend:4000
+      NEXT_PUBLIC_BACKEND_URL: http://localhost:4000
       NEXT_PUBLIC_POSTBACK_BASE: http://localhost:4000
     depends_on:
       - backend

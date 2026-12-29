@@ -10,6 +10,8 @@ const app = express();
 app.use(cors({ origin: (process.env.CORS_ORIGIN || '*').split(',') }));
 app.use(express.json());
 
+const isPositiveInt = (value) => /^[1-9]\d*$/.test(String(value));
+
 const PORT = process.env.PORT || 4000;
 
 app.get('/health', (req, res) => {
@@ -44,6 +46,9 @@ app.get('/click', async (req, res) => {
 	if (!affiliate_id || !campaign_id || !click_id) {
 		return res.status(400).json({ error: 'Missing affiliate_id, campaign_id, or click_id' });
 	}
+	if (!isPositiveInt(affiliate_id) || !isPositiveInt(campaign_id)) {
+		return res.status(400).json({ error: 'affiliate_id and campaign_id must be positive integers' });
+	}
 	try {
 		const insertSql = `
 			INSERT INTO clicks (affiliate_id, campaign_id, click_id)
@@ -73,6 +78,9 @@ app.get('/postback', async (req, res) => {
 	const { affiliate_id, click_id, amount, currency } = req.query;
 	if (!affiliate_id || !click_id || !amount || !currency) {
 		return res.status(400).json({ error: 'Missing affiliate_id, click_id, amount, or currency' });
+	}
+	if (!isPositiveInt(affiliate_id) || !Number.isFinite(Number(amount)) || Number(amount) < 0) {
+		return res.status(400).json({ error: 'affiliate_id must be a positive integer and amount a non-negative number' });
 	}
 	try {
 		const clickResult = await pool.query(
@@ -127,12 +135,14 @@ app.get('/affiliates/:id/overview', async (req, res) => {
 	}
 });
 
-app.listen(PORT, async () => {
-	try {
-		await runMigrations();
-		console.log(`Migrations completed`);
-	} catch (e) {
-		console.error('Migration error:', e);
-	}
+try {
+	await runMigrations();
+	console.log('Migrations completed');
+} catch (e) {
+	console.error('Migration error:', e);
+	process.exit(1);
+}
+
+app.listen(PORT, () => {
 	console.log(`Affiliate backend listening on port ${PORT}`);
 });

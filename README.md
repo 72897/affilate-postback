@@ -79,7 +79,7 @@ Services:
 - Backend: `http://localhost:4000`
 - Frontend: `http://localhost:3000`
 
-Note: In the included Compose, the frontend uses `NEXT_PUBLIC_BACKEND_URL=http://backend:4000` internally; from your browser, you’ll access via `http://localhost:3000`.
+Note: the dashboard calls the API from the browser, so `NEXT_PUBLIC_BACKEND_URL` must be an address your browser can reach (`http://localhost:4000`).
 
 ## API Endpoints
 
